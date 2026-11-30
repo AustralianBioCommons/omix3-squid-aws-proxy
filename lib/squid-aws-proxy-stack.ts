@@ -10,6 +10,8 @@ export interface SquidAwsProxyProps extends cdk.StackProps {
   vpcId: string;
   env: cdk.Environment;
   proxiedSubnets: string[];
+  allocateEips?: boolean;
+  associateEips?: boolean;
 }
 
 export class SquidAwsProxyStack extends cdk.Stack {
@@ -24,7 +26,16 @@ export class SquidAwsProxyStack extends cdk.Stack {
     //  4. Auto-Scaling Groups in each AZ with a Squid instance in the public subnet
     //  5. CloudWatch Log Groups to collect access and access logs from each instance in the ASGs
 
-    const autoScalingGroups = new SquidAsgConstruct(this, 'squid-asgs', props?.vpcId!, this.region, props?.envName!, props?.proxiedSubnets!);
+    const autoScalingGroups = new SquidAsgConstruct(
+      this,
+      'squid-asgs',
+      props?.vpcId!,
+      this.region,
+      props?.envName!,
+      props?.proxiedSubnets!,
+      props?.allocateEips ?? false,
+      props?.associateEips ?? false
+    );
 
     // Create the Lambda components
     //  1. IAM role for Lambda to assume

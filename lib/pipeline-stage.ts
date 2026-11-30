@@ -12,7 +12,9 @@ export class PipelineStage extends cdk.Stage {
             env: squidProps?.env!,
             envName: squidProps?.envName!,
             vpcId: squidProps?.vpcId!,
-            proxiedSubnets: squidProps?.proxiedSubnets!
+            proxiedSubnets: squidProps?.proxiedSubnets!,
+            allocateEips: squidProps?.allocateEips ?? false,
+            associateEips: squidProps?.associateEips ?? false
           });
 
 

@@ -82,6 +82,8 @@ async function fetchSSMParameter(paramName: string): Promise<string> {
             envName: targetEnv,
             vpcId: envConfig.vpcId,
             proxiedSubnets: envConfig.proxiedSubnets,
+            allocateEips: envConfig.allocateEips ?? false,
+            associateEips: envConfig.associateEips ?? false,
         });
     } else {
         if (!connectionArn) {
@@ -117,6 +119,8 @@ async function fetchSSMParameter(paramName: string): Promise<string> {
                     envName: envName,
                     env: config.aws,
                     proxiedSubnets: config.proxiedSubnets,
+                    allocateEips: config.allocateEips ?? false,
+                    associateEips: config.associateEips ?? false,
                 },
             ));
 

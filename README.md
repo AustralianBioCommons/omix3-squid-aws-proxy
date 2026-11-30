@@ -30,6 +30,33 @@ This AWS CDK application deploys a **Squid proxy layer** on EC2 with Auto Scalin
 
 ## Deployment
 
+### Optional stable Elastic IPs
+
+Each environment may opt into one retained Elastic IP per proxy Availability
+Zone with two independent settings:
+
+```json
+{
+  "allocateEips": true,
+  "associateEips": false
+}
+```
+
+- `allocateEips` creates the EIPs, retains them if the stack is removed, and
+  publishes their public addresses as CloudFormation outputs.
+- `associateEips` updates the proxy launch templates so replacement instances
+  automatically re-associate the EIP assigned to their Availability Zone.
+- `associateEips: true` requires `allocateEips: true`.
+- Both settings default to `false`, so environments that do not opt in are
+  unchanged.
+
+For an existing environment, deploy in two phases. First use
+`allocateEips: true` and `associateEips: false`, record and allowlist the three
+CloudFormation output addresses, then set `associateEips: true` and deploy
+again. The second deployment performs a rolling replacement of the proxy
+instances. Do not enable both settings in the first deployment when external
+systems must allowlist the proxy addresses before they are used.
+
 ### Prerequisites
 
 - AWS CDK v2

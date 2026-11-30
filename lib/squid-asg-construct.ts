@@ -18,8 +18,21 @@ import {readFileSync} from 'fs';
 
     public squidAsgs: autoscaling.AutoScalingGroup[] = []
 
-    constructor(scope: Construct, id: string, vpcId: string, region: string, envName: string, proxiedSubnets: string[]){
+    constructor(
+        scope: Construct,
+        id: string,
+        vpcId: string,
+        region: string,
+        envName: string,
+        proxiedSubnets: string[],
+        allocateEips: boolean = false,
+        associateEips: boolean = false
+    ){
         super(scope, id);
+
+        if (associateEips && !allocateEips) {
+            throw new Error(`Cannot associate EIPs for '${envName}' when allocateEips is false.`);
+        }
 
         if (!proxiedSubnets || !Array.isArray(proxiedSubnets) || proxiedSubnets.length === 0) {
             throw new Error(`❌ ERROR: No valid proxied subnets provided for '${envName}'. 
@@ -48,6 +61,17 @@ import {readFileSync} from 'fs';
             resources: ['*']
         }))
 
+        if (allocateEips) {
+            squidIamRole.addToPolicy(new iam.PolicyStatement({
+                effect: iam.Effect.ALLOW,
+                actions: [
+                    'ec2:AssociateAddress',
+                    'ec2:DescribeAddresses'
+                ],
+                resources: ['*']
+            }))
+        }
+
         // Create bucket to hold Squid config and whitelist files
         const squidConfigBucket = new s3.Bucket(scope, 'squid-config', {
             encryption: s3.BucketEncryption.KMS_MANAGED
@@ -70,6 +94,30 @@ import {readFileSync} from 'fs';
         })
 
         vpc.availabilityZones.forEach((zone, index) => {
+            let eip: ec2.CfnEIP | undefined;
+
+            if (allocateEips) {
+                eip = new ec2.CfnEIP(scope, `proxy-eip-${index + 1}`, {
+                    domain: 'vpc',
+                    tags: [
+                        {
+                            key: 'Name',
+                            value: `${envName}-squid-proxy-${index + 1}`
+                        },
+                        {
+                            key: 'Environment',
+                            value: envName
+                        }
+                    ]
+                });
+                eip.applyRemovalPolicy(cdk.RemovalPolicy.RETAIN);
+
+                new cdk.CfnOutput(scope, `proxy-eip-public-ip-${index + 1}`, {
+                    value: eip.attrPublicIp,
+                    description: `Elastic IP for ${envName} Squid proxy ${index + 1}`
+                });
+            }
+
             const asg = new autoscaling.AutoScalingGroup(scope, `asg-${index + 1}`, {
                 vpc: vpc,
                 instanceType: new ec2.InstanceType("t3.small"),
@@ -78,6 +126,7 @@ import {readFileSync} from 'fs';
                 minCapacity: 1,
                 machineImage: amazonLinuxAmi,
                 role: squidIamRole,
+                associatePublicIpAddress: associateEips ? true : undefined,
                 vpcSubnets: { 
                     subnetType: SubnetType.PUBLIC,
                     availabilityZones: [zone]
@@ -88,6 +137,14 @@ import {readFileSync} from 'fs';
                 signals: autoscaling.Signals.waitForAll({
                     timeout: cdk.Duration.minutes(15)
                 }),
+                updatePolicy: associateEips
+                    ? autoscaling.UpdatePolicy.rollingUpdate({
+                        minInstancesInService: 0,
+                        maxBatchSize: 1,
+                        waitOnResourceSignals: true,
+                        pauseTime: cdk.Duration.minutes(15)
+                    })
+                    : undefined,
                 keyPair: undefined       
             });
 
@@ -95,7 +152,7 @@ import {readFileSync} from 'fs';
             const asgLogicalId = cfnAsg.logicalId
 
             // User data: Required parameters in user data script
-            const userDataMappings = {
+            const userDataMappings: Record<string, string> = {
                 "__S3BUCKET__": squidConfigBucket.bucketName,
                 "__ASG__": asgLogicalId,
                 "__CW_ASG__": "${aws:AutoScalingGroupName}"
@@ -103,9 +160,33 @@ import {readFileSync} from 'fs';
         // Replace parameters with values in the user data
             const userDataPath = './assets/user_data/squid_user_data.sh';
 
-            const userDataTemplate = readFileSync(userDataPath, {
+            let userDataTemplate = readFileSync(userDataPath, {
                 encoding: "utf-8"
             })
+
+            if (associateEips) {
+                if (!eip) {
+                    throw new Error(`EIP was not created for '${envName}' in ${zone}.`);
+                }
+
+                const instanceSetupMarker = 'aws ec2 modify-instance-attribute --no-source-dest-check --instance-id "$instanceid" --region ${AWS::Region} || true';
+                if (!userDataTemplate.includes(instanceSetupMarker)) {
+                    throw new Error('Unable to inject EIP association into Squid user data.');
+                }
+
+                userDataMappings["__EIP_ALLOCATION_ID__"] = eip.attrAllocationId;
+                const eipAssociation = [
+                    instanceSetupMarker,
+                    '',
+                    '# Associate the stable Elastic IP allocated for this proxy AZ',
+                    'aws ec2 associate-address \\',
+                    '  --instance-id "$instanceid" \\',
+                    '  --allocation-id "${__EIP_ALLOCATION_ID__}" \\',
+                    '  --allow-reassociation \\',
+                    '  --region ${AWS::Region} || OVERALL_STATUS=1'
+                ].join('\n');
+                userDataTemplate = userDataTemplate.replace(instanceSetupMarker, eipAssociation);
+            }
             
             const userData = cdk.Fn.sub(userDataTemplate, userDataMappings);
 
